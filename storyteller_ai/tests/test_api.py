@@ -7,6 +7,10 @@ import pytest
 
 import fitz
 from backend.main import app
+from backend.models.campaign import Actor
+from backend.persistence.db import create_campaign_engine
+from backend.persistence.event_store import EventStore
+from backend.services.campaign_service import campaign_service
 from backend.services.session_manager import session_manager
 from backend.services import pdf_ingest
 from backend.services.ai_setup import AIConfigStore, WindowsCredentialStore, ai_setup_service
@@ -44,14 +48,16 @@ def test_cors_allows_only_configured_origins():
     assert "access-control-allow-origin" not in denied.headers
 
 
-def test_session_create(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "mock")
-    response = _run_async(_submit_request("post", "/sessions/create", json={"mode": "group"}))
+def test_root_serves_react_bundle_or_build_instructions():
+    from backend import main as main_module
 
-    assert response.status_code == 200
-    body = response.json()
-    assert "session_id" in body
-    assert body["mode"] == "group"
+    response = _run_async(_submit_request("get", "/"))
+    if main_module.FRONTEND_DIST_DIR.is_dir():
+        assert response.status_code == 200
+        assert '<div id="root">' in response.text
+    else:
+        assert response.status_code == 503
+        assert "Web UI not built" in response.text
 
 
 def test_campaign_persists_after_session_cache_reset(monkeypatch):
@@ -62,11 +68,14 @@ def test_campaign_persists_after_session_cache_reset(monkeypatch):
 
     monkeypatch.setattr(session_manager, "sessions", {})
     campaign = _run_async(_submit_request("get", f"/campaigns/{campaign_id}"))
-    session = _run_async(_submit_request("get", f"/sessions/{campaign_id}"))
+    state = _run_async(_submit_request("get", f"/campaigns/{campaign_id}/state"))
     assert campaign.status_code == 200
-    assert session.status_code == 200
-    assert session.json()["state"]["campaign"]["title"] == "Midnight"
-    assert session_manager.get_loop(campaign_id) is session_manager.get_session(campaign_id)["gm_loop"]
+    assert campaign.json()["title"] == "Midnight"
+    assert state.status_code == 200
+    assert state.json()["campaign_id"] == campaign_id
+    rehydrated = session_manager.get_session(campaign_id)
+    assert session_manager.get_loop(campaign_id) is rehydrated["gm_loop"]
+    assert rehydrated["gm_loop"].orchestrator.state["campaign"]["title"] == "Midnight"
 
 
 def test_ollama_timeout_settings_api_validates_and_returns_values(monkeypatch):
@@ -256,16 +265,21 @@ def test_player_chat_dice_and_stream_filter_private_visibility(tmp_path, monkeyp
     assert gm_roll_verify.status_code == 200
 
 
-def test_legacy_character_survives_session_cache_reset(monkeypatch):
+def test_session_manager_rehydrates_characters_from_events(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "mock")
-    campaign_id = _run_async(_submit_request("post", "/sessions/create", json={"mode": "group"})).json()["session_id"]
-    added = _run_async(_submit_request("post", f"/sessions/{campaign_id}/characters", json={"name": "Mina"}))
-    assert added.status_code == 200
+    campaign_id = _run_async(_submit_request("post", "/campaigns/", json={"title": "Rehydrate"})).json()["id"]
+    campaign = campaign_service.get(campaign_id)
+    engine = create_campaign_engine()
+    try:
+        with EventStore(engine).transaction(campaign_id, campaign.active_branch_id) as writer:
+            writer.append("character.created", {"character": {"name": "Mina"}}, Actor(kind="system"))
+    finally:
+        engine.dispose()
 
     monkeypatch.setattr(session_manager, "sessions", {})
-    status = _run_async(_submit_request("get", f"/sessions/{campaign_id}"))
-    assert status.status_code == 200
-    assert status.json()["state"]["characters"] == [{"name": "Mina", "clan": None, "notes": None}]
+    session = session_manager.get_session(campaign_id)
+    assert session["characters"] == [{"name": "Mina"}]
+    assert session["gm_loop"].orchestrator.state["characters"] == [{"name": "Mina"}]
 
 
 def test_chat_paging_and_client_idempotency():
@@ -296,41 +310,6 @@ def test_chat_paging_and_client_idempotency():
         "speaker_kind": "gm", "session_id": "session-2", "scene_id": "scene-2",
     }))
     assert [item["id"] for item in filtered.json()["messages"]] == [second.json()["id"]]
-
-
-def test_gm_step_with_mock_provider(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "mock")
-    create_response = _run_async(_submit_request("post", "/sessions/create", json={"mode": "group"}))
-    assert create_response.status_code == 200
-
-    session_id = create_response.json()["session_id"]
-    gm_response = _run_async(
-        _submit_request(
-            "post",
-            "/gm/step",
-            json={"session_id": session_id, "message": "Try to update state_update"},
-        )
-    )
-
-    assert gm_response.status_code == 200
-    body = gm_response.json()
-    assert body["mode"] == "group"
-    assert "Mock LLM" in body["text"] or "storyteller" in body["text"]
-
-
-def test_session_status_endpoint(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "mock")
-    create_response = _run_async(_submit_request("post", "/sessions/create", json={"mode": "group"}))
-    assert create_response.status_code == 200
-
-    session_id = create_response.json()["session_id"]
-    status_response = _run_async(_submit_request("get", f"/sessions/{session_id}"))
-
-    assert status_response.status_code == 200
-    status_body = status_response.json()
-    assert status_body["session_id"] == session_id
-    assert status_body["mode"] == "group"
-    assert "state" in status_body
 
 
 def test_upload_document():
@@ -571,12 +550,12 @@ def test_update_document_genres():
     assert tagged_doc["genres"] == ["vampire", "werewolf"]
 
 
-def test_session_create_with_campaign_genres(monkeypatch):
+def test_campaign_create_with_genres_and_documents(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "mock")
     response = _run_async(
         _submit_request(
             "post",
-            "/sessions/create",
+            "/campaigns/",
             json={
                 "mode": "group",
                 "setting": "Old World of Darkness",
@@ -588,5 +567,6 @@ def test_session_create_with_campaign_genres(monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert body["campaign_genres"] == ["vampire", "mage"]
-    assert body["document_ids"] == ["book-one", "book-two"]
+    assert body["setting_pack_id"] == "Old World of Darkness"
+    assert body["source_document_ids"] == ["book-one", "book-two"]
+    assert body["bible"]["legacy_campaign_genres"] == ["vampire", "mage"]

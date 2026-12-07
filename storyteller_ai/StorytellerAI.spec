@@ -12,6 +12,12 @@ project_root = Path(os.getcwd()).resolve()
 frontend_dir = project_root / "frontend"
 backend_dir = project_root / "backend"
 
+# The legacy HTML pages were retired in T10.7; only the built React bundle is shipped.
+if not (frontend_dir / "dist" / "index.html").is_file():
+    raise SystemExit(
+        "frontend/dist/index.html not found. Build the web UI first: cd web && npm ci && npm run build"
+    )
+
 hiddenimports = []
 hiddenimports += collect_submodules("fastapi")
 hiddenimports += collect_submodules("starlette")

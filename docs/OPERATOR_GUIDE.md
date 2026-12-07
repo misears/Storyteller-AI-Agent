@@ -4,7 +4,8 @@
 
 Start the backend from `storyteller_ai` with the project environment and bind it to
 `127.0.0.1`. The server runs SQLite migrations at startup and serves the React build from
-`frontend/dist` when present; otherwise it falls back to the legacy pages.
+`frontend/dist`. If the bundle has not been built yet, the root page shows build
+instructions while the API stays available.
 
 ```powershell
 $env:PYTHONPATH = (Join-Path (Get-Location) 'storyteller_ai')

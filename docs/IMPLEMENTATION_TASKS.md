@@ -199,8 +199,8 @@ and UI design rather than starting from an empty project.
 ### M10 — Frontend
 
 - [x] **T10.0** — Scaffold the React + TypeScript + Vite app and serve its production build through
-  FastAPI. The build writes to `frontend/dist`; FastAPI falls back to legacy pages until that
-  bundle exists.
+  FastAPI. The build writes to `frontend/dist`; since T10.7 the server serves only that bundle
+  (with a build-instructions placeholder when it is missing).
 - [x] **T10.1** — Add a campaign lobby with campaign create/select/resume and local API status.
 - [x] **T10.2** — Add the session-zero setup wizard. The React client can generate, review, and
   complete a campaign bible before opening the table.
@@ -211,7 +211,13 @@ and UI design rather than starting from an empty project.
 - [x] **T10.5** — Add named-save browsing to the React client, backed by campaign save APIs.
 - [x] **T10.6** — Add PDF library and model-profile drawers backed by the existing document/import
   and settings APIs. Full editable import/profile forms remain to be expanded.
-- [ ] **T10.7** — Remove legacy HTML pages and compatibility routes after the React app replaces them.
+- [x] **T10.7** — Remove legacy HTML pages and compatibility routes after the React app replaces
+  them. Deleted `setup.html`, `play.html`, `character_tracker.html`, and the legacy `index.html`,
+  plus the `/gm/step` shim and `/sessions/*` facade routers. The server now serves only the React
+  build from `frontend/dist`; when the bundle is missing, the root route returns build
+  instructions with a 503 while the API and `/docs` stay available. `SessionManager` keeps only
+  the GM-loop cache and event rehydration used by the turn service; tests cover the campaign
+  routes instead of the retired compat routes.
 
 ### M11 — Hardening & local release
 

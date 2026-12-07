@@ -2,17 +2,16 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from .persistence.db import upgrade_database
-from .routers import campaigns, character_sheets, documents, gm, packs, sessions, settings
+from .routers import campaigns, character_sheets, documents, packs, settings
 from .services.browser_launcher import launch_browser_when_ready
 from .services.app_paths import get_frontend_dir
 from .services.ai_setup import ai_setup_service
 
-FRONTEND_DIR = get_frontend_dir()
-FRONTEND_SERVE_DIR = FRONTEND_DIR / "dist" if (FRONTEND_DIR / "dist").exists() else FRONTEND_DIR
+FRONTEND_DIST_DIR = get_frontend_dir() / "dist"
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -101,8 +100,6 @@ class RequestSizeLimitMiddleware:
 
 app.add_middleware(RequestSizeLimitMiddleware)
 app.include_router(documents.router)
-app.include_router(gm.router)
-app.include_router(sessions.router)
 app.include_router(campaigns.router)
 app.include_router(character_sheets.router)
 app.include_router(settings.router)
@@ -114,4 +111,25 @@ async def health():
     return {"status": "ok"}
 
 
-app.mount("/", StaticFiles(directory=FRONTEND_SERVE_DIR, html=True), name="frontend")
+_MISSING_UI_PAGE = """<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Storyteller AI — web UI not built</title></head>
+  <body style="font-family: system-ui, sans-serif; max-width: 42rem; margin: 4rem auto;">
+    <h1>Web UI not built</h1>
+    <p>The API is running, but the React bundle was not found at
+    <code>frontend/dist</code>.</p>
+    <p>Build it once with Node.js installed:</p>
+    <pre><code>cd web
+npm ci
+npm run build</code></pre>
+    <p>Then restart the app. The API docs remain available at
+    <a href="/docs">/docs</a>.</p>
+  </body>
+</html>"""
+
+if FRONTEND_DIST_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST_DIR, html=True), name="frontend")
+else:
+    @app.get("/", include_in_schema=False)
+    async def missing_frontend() -> HTMLResponse:
+        return HTMLResponse(_MISSING_UI_PAGE, status_code=503)
